@@ -291,6 +291,7 @@ function toNum(raw,txt){
   const n=parseFloat(s); return isFinite(n)?n:null;
 }
 const addrs=l=>String(l||"").split(/\s*[,;]\s*/).filter(Boolean);
+const rnd=n=>Math.round(n*1e5)/1e5;
 const hasSys=()=>S.items.some(i=>typeof i.s==="number");
 function totals(){const m=new Map();for(const l of S.lines){const k=norm(l.code);const o=m.get(k)||{qty:0,n:0};o.qty+=Number(l.qty)||0;o.n++;m.set(k,o)}return m}
 const cur=()=>S.sessions.find(s=>s.id===S.sid);
@@ -452,7 +453,21 @@ async function readFile(f,mode){
     let d=guess(hs,/опис|назив|desc|name|име/), l=guess(hs,/адрес|локац|location|bin|позиц|место/);
     let sq=guess(hs,/залих|систем|количин|qty|quantity|stock|inventory|кол\./);
     if(d===c)d=-1; if(l===c||l===d)l=-1; if(sq===c||sq===d||sq===l)sq=-1;
-    const pend={file:f.name,headers:hs,rows:aoa.slice(1),raw:raw.slice(1),c,d,l,sq};
+    // извадок од NAV (Item Ledger Entries): точните колони се познати по име
+    const ex=n=>hs.findIndex(x=>x.trim().toLowerCase()===n), rem=ex("remaining quantity"), loc=ex("location code");
+    if(ex("item no.")>=0) c=ex("item no.");
+    if(ex("item description")>=0) d=ex("item description");
+    if(ex("shelf no.")>=0) l=ex("shelf no."); else if(l===loc) l=-1;
+    if(rem>=0) sq=rem;
+    let rows=aoa.slice(1), rw=raw.slice(1);
+    if(loc>=0){
+      const ok=rows.map(x=>{const v=String(x[loc]??"").trim();return !v||v===S.wh});
+      const n=ok.filter(Boolean).length;
+      if(!n){toast(`Овој фајл не е за магацин ${S.wh}. Провери кој магацин е избран горе.`);return}
+      if(n<rows.length) toast(`Прескокнати ${rows.length-n} реда од други магацини`);
+      rows=rows.filter((_,i)=>ok[i]); rw=rw.filter((_,i)=>ok[i]);
+    }
+    const pend={file:f.name,headers:hs,rows,raw:rw,c,d,l,sq,ledger:rem>=0};
     if(mode==="stock") S.pendingStock=pend; else S.pendingImport=pend;
     renderSetup();
   }catch(e){toast("Фајлот не може да се прочита")}
@@ -461,8 +476,10 @@ async function saveImport(){
   const p=S.pendingImport, c=+$("#mc").value, d=+$("#md").value, l=+$("#ml").value, sq=+$("#ms").value, seen=new Map(), list=[];
   p.rows.forEach((r,i)=>{const code=String(r[c]??"").trim(); if(!code) return;
     const addr=l>=0?String(r[l]??"").trim():"", dup=seen.get(norm(code));
-    if(dup){ if(addr&&!addrs(dup.l).includes(addr)) dup.l=dup.l?dup.l+", "+addr:addr; return; }
-    const it={c:code,d:d>=0?String(r[d]??"").trim():"",l:addr};
+    if(dup){ if(addr&&!addrs(dup.l).includes(addr)) dup.l=dup.l?dup.l+", "+addr:addr;
+      if(p.ledger&&sq>=0){const n=toNum((p.raw[i]||[])[sq], r[sq]); if(n!==null) dup.s=rnd((dup.s||0)+n);} return; }
+    const was=S.itemMap.get(norm(code))||{};
+    const it={c:code,d:(d>=0?String(r[d]??"").trim():"")||was.d||"",l:l>=0?addr:(was.l||"")};
     seen.set(norm(code),it);
     if(sq>=0){const n=toNum((p.raw[i]||[])[sq], r[sq]); if(n!==null) it.s=n;}
     else { const old=S.itemMap.get(norm(code)); if(old&&typeof old.s==="number") it.s=old.s; }
@@ -479,16 +496,16 @@ async function saveStock(){
   const stock=new Map();
   p.rows.forEach((r,i)=>{const code=String(r[c]??"").trim(); if(!code) return;
     const n=toNum((p.raw[i]||[])[sq], r[sq]); if(n===null) return;
-    const k=norm(code); const o=stock.get(k)||{c:code,d:d>=0?String(r[d]??"").trim():"",s:0}; o.s+=n; stock.set(k,o);});
+    const k=norm(code); const o=stock.get(k)||{c:code,d:d>=0?String(r[d]??"").trim():"",s:0}; o.s=rnd(o.s+n); stock.set(k,o);});
   if(!stock.size){toast("Нема количини во избраните колони");return}
   let matched=0, missing=0, added=0;
   const list=S.items.map(i=>{const x=stock.get(norm(i.c)); const it={c:i.c,d:i.d,l:i.l};
-    if(x){it.s=x.s;matched++;} else {missing++;} return it;});
+    if(x){it.s=x.s;matched++;} else {missing++; if(p.ledger) it.s=0;} return it;});
   const known=new Set(S.items.map(i=>norm(i.c)));
   if($("#sAdd").checked) for(const [k,x] of stock) if(!known.has(k)){list.push({c:x.c,d:x.d,l:"",s:x.s});added++;}
   try{await S.fs.doc("config/items").set({[fld("list")]:list,[fld("stockAt")]:Date.now(),updatedAt:Date.now(),by:S.uid},{merge:true});
     S.pendingStock=null;
-    S.stockReport=`Ажурирано: ${matched} артикли.`+(missing?` ${missing} од листата ги нема во извадокот (без количина во систем).`:"")+(added?` Додадени ${added} нови артикли од NAV (без адреса).`:"");
+    S.stockReport=`Ажурирано: ${matched} артикли.`+(missing?` ${missing} од листата ги нема во извадокот (${p.ledger?"во систем се 0":"без количина во систем"}).`:"")+(added?` Додадени ${added} нови артикли од NAV (без адреса).`:"");
     toast("Залихата е внесена"); renderSetup();}
   catch(e){toast("Не се зачува. Провери интернет.")}
 }
