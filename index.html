@@ -382,7 +382,7 @@ function stockCard(){
       <label class="field"><span>Количина во систем</span><select id="ss"><option value="-1">(избери)</option>${opts(p.sq)}</select></label>
       <label class="field"><span>Опис (за нови артикли)</span><select id="sd"><option value="-1">(нема)</option>${opts(p.d)}</select></label>
       <label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:12px;font-size:15px"><input type="checkbox" id="sAdd" checked style="margin-top:4px"> Артиклите што ги има во NAV, а ги нема во листата, додај ги во листата</label>
-      <div class="btns"><button class="btn" id="saveStock">Ажурирај ја залихата</button><button class="btn ghost" id="cancelStock">Откажи</button></div></div>`;
+      <div class="btns"><button class="btn" id="saveStock">Ажурирај залиха во магацин ${S.wh}</button><button class="btn ghost" id="cancelStock">Откажи</button></div></div>`;
   }
   return h;
 }
@@ -405,10 +405,10 @@ function renderSetup(){
         <label class="field"><span>Опис</span><select id="md"><option value="-1">(нема)</option>${opts(p.d)}</select></label>
         <label class="field"><span>Адреса (локација)</span><select id="ml"><option value="-1">(нема)</option>${opts(p.l)}</select></label>
         <label class="field"><span>Количина во систем (ја гледа само раководителот)</span><select id="ms"><option value="-1">(нема)</option>${opts(p.sq)}</select></label>
-        <div class="btns"><button class="btn" id="saveImp">Зачувај ја листата</button><button class="btn ghost" id="cancelImp">Откажи</button></div></div>`;
+        <div class="btns"><button class="btn" id="saveImp">Зачувај во магацин ${S.wh}</button><button class="btn ghost" id="cancelImp">Откажи</button></div></div>`;
     }
     h+=`<h2>Листа на артикли за магацин ${S.wh}</h2><div class="card"><p>${S.items.length?`Во листата има <b>${S.items.length}</b> артикли. Нова листа ја заменува старата; изброеното останува.`:"Внеси Excel или CSV со шифра, опис и адреса на артиклите. Ако артикл е на две места, стави го во два реда, со двете адреси."}</p>
-      <div class="btns"><button class="btn${S.items.length?" ghost":""}" id="pickFile">Избери Excel фајл</button></div>
+      <div class="btns"><button class="btn${S.items.length?" ghost":""}" id="pickFile">Избери Excel фајл</button>${prevList().length?`<button class="btn ghost" id="undoImp">Врати ја претходната листа (${prevList().length} артикли)</button>`:""}</div>
       <input type="file" id="fileIn" accept=".xlsx,.xls,.csv" hidden></div>${imp}
       ${S.items.length?stockCard():""}
       <h2>Попис во магацин ${S.wh}</h2><div class="card"><label class="field"><span>Име на нов попис</span><input id="newName" value="Попис М-${S.wh}, ${esc(today)}"></label>
@@ -428,6 +428,7 @@ function renderSetup(){
   if(S.admin){
     $("#pickFile").onclick=()=>$("#fileIn").click();
     $("#fileIn").onchange=e=>{const f=e.target.files[0];if(f)readFile(f);e.target.value=""};
+    const ui=$("#undoImp"); if(ui) ui.onclick=undoImport;
     if(S.pendingImport){$("#saveImp").onclick=saveImport;$("#cancelImp").onclick=()=>{S.pendingImport=null;renderSetup()}}
     $("#newSess").onclick=newSession; const cs=$("#closeSess"); if(cs) cs.onclick=closeSession;
     const ps=$("#pickStock"); if(ps){ ps.onclick=()=>{S.stockReport="";$("#stockIn").click()};
@@ -454,13 +455,16 @@ async function readFile(f,mode){
     let sq=guess(hs,/залих|систем|количин|qty|quantity|stock|inventory|кол\./);
     if(d===c)d=-1; if(l===c||l===d)l=-1; if(sq===c||sq===d||sq===l)sq=-1;
     // извадок од NAV (Item Ledger Entries): точните колони се познати по име
-    const ex=n=>hs.findIndex(x=>x.trim().toLowerCase()===n), rem=ex("remaining quantity"), loc=ex("location code");
+    const ex=n=>hs.findIndex(x=>x.trim().toLowerCase()===n), rem=ex("remaining quantity"), loc=[ex("location code"),ex("магацин")].find(i=>i>=0)??-1;
     if(ex("item no.")>=0) c=ex("item no.");
     if(ex("item description")>=0) d=ex("item description");
     if(ex("shelf no.")>=0) l=ex("shelf no."); else if(l===loc) l=-1;
     if(rem>=0) sq=rem;
     let rows=aoa.slice(1), rw=raw.slice(1);
     if(loc>=0){
+      // фајлот сам кажува за кој магацин е, па се префрламе таму
+      const inFile=[...new Set(rows.map(x=>String(x[loc]??"").trim()).filter(Boolean))];
+      if(inFile.length===1&&inFile[0]!==S.wh&&WAREHOUSES.includes(inFile[0])){ setWh(inFile[0]); toast(`Фајлот е за магацин ${S.wh}, префрлено на ${S.wh}`); }
       const ok=rows.map(x=>{const v=String(x[loc]??"").trim();return !v||v===S.wh});
       const n=ok.filter(Boolean).length;
       if(!n){toast(`Овој фајл не е за магацин ${S.wh}. Провери кој магацин е избран горе.`);return}
@@ -468,7 +472,7 @@ async function readFile(f,mode){
       rows=rows.filter((_,i)=>ok[i]); rw=rw.filter((_,i)=>ok[i]);
     }
     const pend={file:f.name,headers:hs,rows,raw:rw,c,d,l,sq,ledger:rem>=0};
-    if(mode==="stock") S.pendingStock=pend; else S.pendingImport=pend;
+    if(mode==="stock"&&S.items.length) S.pendingStock=pend; else S.pendingImport=pend;
     renderSetup();
   }catch(e){toast("Фајлот не може да се прочита")}
 }
@@ -485,11 +489,20 @@ async function saveImport(){
     else { const old=S.itemMap.get(norm(code)); if(old&&typeof old.s==="number") it.s=old.s; }
     list.push(it)});
   if(!list.length){toast("Нема шифри во избраната колона");return}
+  const same=list.filter(i=>S.itemMap.has(norm(i.c))).length;
+  if(S.items.length>=10&&same<S.items.length*0.3&&!confirm(`ВНИМАНИЕ: од ${S.items.length} артикли во листата за магацин ${S.wh}, во новиот фајл ги има само ${same}. Можеби фајлот е за друг магацин.\n\nДа се замени листата за магацин ${S.wh}?`)) return;
   const docData={[fld("list")]:list,updatedAt:Date.now(),by:S.uid}; if(sq>=0) docData[fld("stockAt")]=Date.now();
+  if(S.items.length) docData[fld("prev")]=S.items;
   try{await S.fs.doc("config/items").set(docData,{merge:true});S.pendingImport=null;toast(`Зачувани ${list.length} артикли`);renderSetup()}
   catch(e){toast("Не се зачува. Провери интернет.")}
 }
 
+const prevList=()=>{const x=S.doc&&S.doc[fld("prev")];return Array.isArray(x)?x:[]};
+async function undoImport(){
+  const pv=prevList(); if(!pv.length||!confirm(`Да се врати претходната листа за магацин ${S.wh} (${pv.length} артикли)?`)) return;
+  try{await S.fs.doc("config/items").set({[fld("list")]:pv,[fld("prev")]:S.items,updatedAt:Date.now(),by:S.uid},{merge:true});toast("Претходната листа е вратена")}
+  catch(e){toast("Не се зачува. Провери интернет.")}
+}
 async function saveStock(){
   const p=S.pendingStock, c=+$("#sc").value, d=+$("#sd").value, sq=+$("#ss").value;
   if(sq<0){toast("Избери ја колоната со количина");return}
