@@ -86,6 +86,10 @@ h2{font-size:15px;font-weight:700;margin:20px 0 8px;color:var(--muted)}
 .meta{font-size:12px;color:var(--muted);text-align:right}
 .meta.pend{color:var(--warn);font-weight:600}
 .loc{display:inline-block;font-size:12px;font-weight:600;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:0 6px;margin-left:6px;vertical-align:1px}
+.need{font-weight:800;font-size:18px;text-align:right;white-space:nowrap}
+.row[data-c]{cursor:pointer} .row[data-c]:active{background:var(--bg)}
+.cq{width:100%;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px}
+.link{background:none;border:0;color:var(--accent);font-weight:600;padding:10px 0}
 .del{background:none;border:0;color:var(--danger);font-size:14px;padding:6px}
 .row.done .qty{color:var(--ok)} .row.todo .qty{color:var(--warn)}
 .tools{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
@@ -205,7 +209,9 @@ h2{font-size:15px;font-weight:700;margin:20px 0 8px;color:var(--muted)}
 (() => {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt = n => (Math.round(n*1000)/1000).toLocaleString("mk-MK");
+// 3758 -> "3 758", 29.14 -> "29,14" (исто на секој уред)
+const fmt = n => { const [a,b]=String(Math.abs(Math.round(n*1000)/1000)).split("."); return (Math.round(n*1000)<0?"-":"")+a.replace(/\B(?=(\d{3})+$)/g,"\u00a0")+(b?","+b:""); };
+const dstr = (d=new Date()) => [d.getDate(),d.getMonth()+1].map(x=>String(x).padStart(2,"0")).join(".")+"."+d.getFullYear();
 const store = {get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 let tt; function toast(m){const t=$("#toast");t.textContent=m;t.classList.add("show");clearTimeout(tt);tt=setTimeout(()=>t.classList.remove("show"),2400)}
 
@@ -293,6 +299,9 @@ function toNum(raw,txt){
 const addrs=l=>String(l||"").split(/\s*[,;]\s*/).filter(Boolean);
 const rnd=n=>Math.round(n*1e5)/1e5;
 const hasSys=()=>S.items.some(i=>typeof i.s==="number");
+// количината од NAV ја гледаат сите, освен ако раководителот ја сокрие во „Подесување“
+const showQty=()=>!(S.doc&&S.doc.hideSys);
+const canSee=()=>hasSys()&&(S.admin||showQty());
 function totals(){const m=new Map();for(const l of S.lines){const k=norm(l.code);const o=m.get(k)||{qty:0,n:0};o.qty+=Number(l.qty)||0;o.n++;m.set(k,o)}return m}
 const cur=()=>S.sessions.find(s=>s.id===S.sid);
 const timeStr=t=>{try{return new Date(t).toLocaleString("mk-MK",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
@@ -330,19 +339,37 @@ function renderCount(){
   if(!S.uid||!S.ready){el.innerHTML="";return}
   if(!S.items.length&&!S.sessions.length){el.innerHTML=`<div class="empty"><b>Почни од „Подесување“</b>Прво внеси ја листата на артикли за магацин ${S.wh} од Excel, па отвори нов попис.</div>`;return}
   if(!s){el.innerHTML=`<div class="empty"><b>Нема отворен попис</b>${S.admin?"Отвори нов попис во „Подесување“.":"Почекај раководителот да отвори попис."}</div>`;return}
-  const list=S.lines.slice().sort((a,b)=>(b.at||0)-(a.at||0)).slice(0,40);
-  if(!list.length){el.innerHTML=`<div class="empty"><b>Сè уште ништо не е изброено</b>Притисни „${S.liveOk?"Скенирај QR":"Сликај QR"}“ и скенирај го кодот на првиот бин.</div>`;return}
-  el.innerHTML=`<h2>Последни внеси</h2><div class="list">${list.map(l=>{
+  const all=S.lines.slice().sort((a,b)=>(b.at||0)-(a.at||0)), list=S.allLines?all:all.slice(0,3);
+  const t=totals(), sys=canSee(), todo=S.items.filter(i=>!t.has(norm(i.c))).sort(byAddr);
+  const act=document.activeElement, sel=act&&act.id==="cq"?act.selectionStart:null;
+  let h="";
+  if(list.length) h+=`<h2>Последни внеси</h2><div class="list">${list.map(l=>{
     const it=S.itemMap.get(norm(l.code)); const canDel=!s.closed&&(l.by===S.uid||S.admin);
     return `<div class="row"><div class="main"><div class="code">${esc(l.code)}${it&&it.l?`<span class="loc">${esc(it.l)}</span>`:""}</div>
       <div class="desc">${esc(it?it.d:"Непознат артикл")}</div></div>
       <div><div class="qty">${fmt(l.qty)}</div>${l.pending?`<div class="meta pend">чека интернет</div>`:`<div class="meta">${esc(l.by===S.uid?"ти":(l.byName||"колега"))}, ${esc(timeStr(l.at))}</div>`}</div>
-      ${canDel?`<button class="del" data-del="${esc(l.id)}">Бриши</button>`:""}</div>`}).join("")}</div>`;
+      ${canDel?`<button class="del" data-del="${esc(l.id)}">Бриши</button>`:""}</div>`}).join("")}</div>
+    ${all.length>3?`<button class="link" id="moreLines">${S.allLines?"Покажи помалку":`Покажи ги сите внеси (${all.length})`}</button>`:""}`;
+  if(S.items.length) h+=todo.length?`<h2>За броење: уште ${todo.length}</h2><input class="cq" id="cq" type="search" placeholder="Барај шифра или опис" value="${esc(S.cq||"")}">
+    <div class="list" id="todo">${todo.map(i=>`<div class="row"${s.closed?"":` data-c="${esc(i.c)}" role="button" tabindex="0"`} data-s="${esc((i.c+" "+i.d+" "+i.l).toLowerCase())}"><div class="main">
+      <div class="code">${esc(i.c)}${i.l?`<span class="loc">${esc(i.l)}</span>`:""}</div><div class="desc" style="white-space:normal">${esc(i.d)}</div></div>
+      ${sys&&typeof i.s==="number"?`<div><div class="meta">треба</div><div class="need">${fmt(i.s)}</div></div>`:""}</div>`).join("")}</div>`
+    :`<div class="empty"><b>Сè е изброено</b>Провери ги разликите во „Преглед“.</div>`;
+  el.innerHTML=h;
+  const ml=$("#moreLines"); if(ml) ml.onclick=()=>{S.allLines=!S.allLines;renderCount()};
+  const cq=$("#cq"); if(cq){
+    const flt=()=>{const q=(S.cq||"").trim().toLowerCase();document.querySelectorAll("#todo .row").forEach(x=>x.style.display=x.dataset.s.includes(q)?"":"none")};
+    cq.oninput=()=>{S.cq=cq.value;flt()}; flt();
+    if(sel!==null){cq.focus();try{cq.setSelectionRange(sel,sel)}catch(e){}}
+  }
+  tapRows(el);
   el.querySelectorAll("[data-del]").forEach(b=>b.onclick=()=>delLine(b.dataset.del));
 }
+const byAddr=(a,b)=>(!a.l-!b.l)||String(a.l||"").localeCompare(String(b.l||""),"mk",{numeric:true})||String(a.c).localeCompare(String(b.c),"mk",{numeric:true});
+function tapRows(el){el.querySelectorAll("[data-c]").forEach(x=>{x.onclick=()=>showItem(x.dataset.c,true);x.onkeydown=e=>{if(e.key==="Enter")showItem(x.dataset.c,true)}})}
 function renderOverview(){
   const el=$("#tab-overview"), t=totals(), known=new Set(S.items.map(i=>norm(i.c)));
-  const showSys=S.admin&&hasSys();
+  const showSys=canSee(), open=cur()&&!cur().closed;
   let rows=S.items.map(i=>{const tot=t.get(norm(i.c));const s=typeof i.s==="number"?i.s:null;
     return {c:i.c,d:i.d,l:i.l,tot,s,diff:s===null?null:((tot?tot.qty:0)-s)}});
   for(const [k,v] of t) if(!known.has(k)){const l=S.lines.find(x=>norm(x.code)===k);rows.push({c:l?l.code:k,d:"Непознат артикл (не е во листата)",l:"",tot:v})}
@@ -351,7 +378,7 @@ function renderOverview(){
   if(S.filter==="todo") rows=rows.filter(r=>!r.tot);
   if(S.filter==="done") rows=rows.filter(r=>r.tot);
   if(S.filter==="diff") rows=rows.filter(r=>r.tot&&r.diff!==null&&Math.abs(r.diff)>1e-9);
-  rows.sort((a,b)=>String(a.l||"~").localeCompare(String(b.l||"~"),"mk",{numeric:true})||String(a.c).localeCompare(String(b.c),"mk",{numeric:true}));
+  rows.sort(byAddr);
   el.innerHTML=`<div class="tools"><input id="q" type="search" placeholder="Барај шифра, опис или адреса" value="${esc(S.q)}">
     <div class="chips"><button class="chip" data-f="all" aria-pressed="${S.filter==="all"}">Сите</button>
     <button class="chip" data-f="todo" aria-pressed="${S.filter==="todo"}">Неизброени</button>
@@ -360,12 +387,13 @@ function renderOverview(){
     <div class="tools">${S.items.length?`<button class="btn ghost" id="printBlank">Печати празна пописна листа</button>`:""}
     ${cur()&&S.lines.length?`<button class="btn ghost" id="printDone">Печати пополнета листа</button>`:""}
     ${cur()?`<button class="btn ghost" id="exportBtn">Симни Excel од овој попис</button>`:""}</div>
-    ${rows.length?`<div class="list">${rows.map(r=>`<div class="row ${r.tot?"done":"todo"}"><div class="main">
+    ${rows.length?`<div class="list">${rows.map(r=>`<div class="row ${r.tot?"done":"todo"}"${open?` data-c="${esc(r.c)}" role="button" tabindex="0"`:""}><div class="main">
       <div class="code">${esc(r.c)}${r.l?`<span class="loc">${esc(r.l)}</span>`:""}</div><div class="desc">${esc(r.d)}</div></div>
-      <div><div class="qty">${r.tot?fmt(r.tot.qty):"–"}</div>${showSys&&r.s!==null?`<div class="meta">систем ${fmt(r.s)}${r.tot?`, <b style="color:${Math.abs(r.diff)<1e-9?"var(--ok)":"var(--danger)"}">${r.diff>0?"+":""}${fmt(r.diff)}</b>`:""}</div>`:""}${r.tot&&r.tot.n>1?`<div class="meta">${r.tot.n} внеси</div>`:""}</div></div>`).join("")}</div>`
+      <div><div class="qty">${r.tot?fmt(r.tot.qty):"–"}</div>${showSys&&r.s!==null?`<div class="meta">треба ${fmt(r.s)}${r.tot?`, <b style="color:${Math.abs(r.diff)<1e-9?"var(--ok)":"var(--danger)"}">${r.diff>0?"+":""}${fmt(r.diff)}</b>`:""}</div>`:""}${r.tot&&r.tot.n>1?`<div class="meta">${r.tot.n} внеси</div>`:""}</div></div>`).join("")}</div>`
     :`<div class="empty">${S.items.length?"Нема артикли за овој филтер.":"Листата на артикли е празна."}</div>`}`;
   const qi=$("#q"); qi.oninput=()=>{S.q=qi.value;const p=qi.selectionStart;renderOverview();const n=$("#q");n.focus();try{n.setSelectionRange(p,p)}catch(e){}};
   el.querySelectorAll("[data-f]").forEach(b=>b.onclick=()=>{S.filter=b.dataset.f;renderOverview()});
+  tapRows(el);
   const eb=$("#exportBtn"); if(eb) eb.onclick=exportXlsx;
   const pb=$("#printBlank"); if(pb) pb.onclick=()=>printList(false);
   const pd=$("#printDone"); if(pd) pd.onclick=()=>printList(true);
@@ -387,7 +415,7 @@ function stockCard(){
   return h;
 }
 function renderSetup(){
-  const el=$("#tab-setup"), s=cur(), today=new Date().toLocaleDateString("mk-MK");
+  const el=$("#tab-setup"), s=cur(), today=dstr();
   let h=S.anon
     ? `<h2>Корисник</h2><div class="card"><p>Броиш како <b>${esc(S.name||"без име")}</b>.</p><div class="btns"><button class="btn ghost" id="chName">Смени име</button></div></div>
       <h2>Најава за раководител</h2><div class="card"><p>Потребна е само за внес на листа на артикли и за отворање/затворање попис.</p>
@@ -404,13 +432,14 @@ function renderSetup(){
         <label class="field"><span>Шифра на артикл</span><select id="mc">${opts(p.c)}</select></label>
         <label class="field"><span>Опис</span><select id="md"><option value="-1">(нема)</option>${opts(p.d)}</select></label>
         <label class="field"><span>Адреса (локација)</span><select id="ml"><option value="-1">(нема)</option>${opts(p.l)}</select></label>
-        <label class="field"><span>Количина во систем (ја гледа само раководителот)</span><select id="ms"><option value="-1">(нема)</option>${opts(p.sq)}</select></label>
+        <label class="field"><span>Количина во систем</span><select id="ms"><option value="-1">(нема)</option>${opts(p.sq)}</select></label>
         <div class="btns"><button class="btn" id="saveImp">Зачувај во магацин ${S.wh}</button><button class="btn ghost" id="cancelImp">Откажи</button></div></div>`;
     }
     h+=`<h2>Листа на артикли за магацин ${S.wh}</h2><div class="card"><p>${S.items.length?`Во листата има <b>${S.items.length}</b> артикли. Нова листа ја заменува старата; изброеното останува.`:"Внеси Excel или CSV со шифра, опис и адреса на артиклите. Ако артикл е на две места, стави го во два реда, со двете адреси."}</p>
       <div class="btns"><button class="btn${S.items.length?" ghost":""}" id="pickFile">Избери Excel фајл</button>${prevList().length?`<button class="btn ghost" id="undoImp">Врати ја претходната листа (${prevList().length} артикли)</button>`:""}</div>
       <input type="file" id="fileIn" accept=".xlsx,.xls,.csv" hidden></div>${imp}
       ${S.items.length?stockCard():""}
+      <h2>Што гледаат магационерите</h2><div class="card"><label style="display:flex;gap:10px;align-items:flex-start;font-size:15px"><input type="checkbox" id="qtyAll"${showQty()?" checked":""} style="margin-top:4px"> Покажувај им колку треба да има (количината од NAV)</label></div>
       <h2>Попис во магацин ${S.wh}</h2><div class="card"><label class="field"><span>Име на нов попис</span><input id="newName" value="Попис М-${S.wh}, ${esc(today)}"></label>
       <div class="btns"><button class="btn" id="newSess">Отвори нов попис</button>
       ${s&&!s.closed?`<button class="btn ghost" id="closeSess">Затвори го „${esc(s.name)}“</button>`:""}</div></div>`;
@@ -430,6 +459,7 @@ function renderSetup(){
     $("#fileIn").onchange=e=>{const f=e.target.files[0];if(f)readFile(f);e.target.value=""};
     const ui=$("#undoImp"); if(ui) ui.onclick=undoImport;
     if(S.pendingImport){$("#saveImp").onclick=saveImport;$("#cancelImp").onclick=()=>{S.pendingImport=null;renderSetup()}}
+    $("#qtyAll").onchange=e=>S.fs.doc("config/items").set({hideSys:!e.target.checked},{merge:true}).catch(()=>toast("Не се зачува. Провери интернет."));
     $("#newSess").onclick=newSession; const cs=$("#closeSess"); if(cs) cs.onclick=closeSession;
     const ps=$("#pickStock"); if(ps){ ps.onclick=()=>{S.stockReport="";$("#stockIn").click()};
       $("#stockIn").onchange=e=>{const f=e.target.files[0];if(f)readFile(f,"stock");e.target.value=""}; }
@@ -549,20 +579,25 @@ function delLine(id){
 function openSheet(h){$("#sheet").innerHTML=h;$("#sheetBg").classList.add("open")}
 function closeSheet(){$("#sheetBg").classList.remove("open")}
 $("#sheetBg").onclick=e=>{if(e.target.id==="sheetBg")closeSheet()};
-function showItem(raw){
+function showItem(raw,fromList){
   const code=matchCode(raw); if(!code) return;
   const it=S.itemMap.get(norm(code)), t=totals().get(norm(code));
   const other=it?null:WAREHOUSES.find(w=>w!==S.wh&&((S.doc&&S.doc[fld("list",w)])||[]).some(i=>norm(i.c)===norm(code)));
   openSheet(`<p class="scode">${esc(code)}</p><p class="sdesc">${esc(it?it.d:"")}${it&&it.l?` <span class="loc">${esc(it.l)}</span>`:""}</p>
     ${it?"":`<div class="unknown">${other?`Овој артикл е во листата на магацин ${other}, а ти сега броиш во ${S.wh}. Провери дали си во вистинскиот магацин.`:"Овој код го нема во листата на артикли. Провери дали е точен; можеш сепак да го избројиш."}</div>`}
+    ${canSee()&&it&&typeof it.s==="number"?`<div class="already">Треба да има: <b style="font-size:20px">${fmt(it.s)}</b>${t?`<br>Разлика досега: <b>${t.qty-it.s>0?"+":""}${fmt(t.qty-it.s)}</b>`:""}</div>`:""}
     <div class="already">${t?`Веќе изброено: <b>${fmt(t.qty)}</b>${t.n>1?` (${t.n} внеси)`:""}`:"Сè уште не е броен."}</div>
     <input class="bigqty" id="qtyIn" type="text" inputmode="decimal" autocomplete="off" placeholder="0" aria-label="Количина">
     <div class="hint">${t?"Количината се додава на веќе изброеното (на пр. резервен бин).":"Внеси колку парчиња има во бинот."}</div>
-    <div class="btns"><button class="btn ghost" id="cancelQ">Откажи</button><button class="btn" id="okQ">${S.liveOk?"Зачувај и скенирај следно":"Зачувај"}</button></div>`);
+    <div class="btns"><button class="btn ghost" id="cancelQ">Откажи</button><button class="btn" id="okQ">${S.liveOk&&!fromList?"Зачувај и скенирај следно":"Зачувај"}</button></div>`);
   const qi=$("#qtyIn"); setTimeout(()=>qi.focus(),50);
-  const go=()=>{const v=parseFloat(String(qi.value).replace(/\s/g,"").replace(",","."));
+  const go=()=>{let txt=String(qi.value).replace(/\s/g,"");
+    if(/^[1-9]\d{0,2}([.,]\d{3})+$/.test(txt)){ const big=txt.replace(/[.,]/g,"");
+      if(confirm(`Внесе ${txt}. Дали мислиш ${fmt(+big)}?\n\nOK = ${fmt(+big)}\nCancel = врати се и поправи`)) txt=big; else {qi.focus();return} }
+    if(!/^\d+([.,]\d+)?$/.test(txt)){qi.focus();toast("Внеси само број");return}
+    const v=parseFloat(txt.replace(",","."));
     if(!isFinite(v)||v<0){qi.focus();toast("Внеси количина");return}
-    addLine(code,v); closeSheet(); toast(`${code}: ${fmt(v)} зачувано`); if(S.liveOk) startScan();};
+    addLine(code,v); closeSheet(); toast(`${code}: ${fmt(v)} зачувано`); if(S.liveOk&&!fromList) startScan();};
   $("#okQ").onclick=go; qi.onkeydown=e=>{if(e.key==="Enter")go()}; $("#cancelQ").onclick=closeSheet;
 }
 function manualEntry(){
@@ -570,7 +605,7 @@ function manualEntry(){
   openSheet(`<p class="scode" style="font-size:22px">Внеси шифра</p><input class="manual" id="manIn" autocomplete="off" autocapitalize="characters" placeholder="Шифра на артикл">
     <div class="btns"><button class="btn ghost" id="manX">Откажи</button><button class="btn" id="manOk">Продолжи</button></div>`);
   const mi=$("#manIn"); setTimeout(()=>mi.focus(),50);
-  const go=()=>{const v=mi.value.trim();if(!v){mi.focus();return}closeSheet();setTimeout(()=>showItem(v),60)};
+  const go=()=>{const v=mi.value.trim();if(!v){mi.focus();return}closeSheet();setTimeout(()=>showItem(v,true),60)};
   $("#manOk").onclick=go; mi.onkeydown=e=>{if(e.key==="Enter")go()}; $("#manX").onclick=closeSheet;
 }
 
@@ -666,8 +701,7 @@ $("#photoIn").onchange=e=>{const f=e.target.files[0];e.target.value="";if(!f)ret
 
 /* ---------- print ---------- */
 function printList(filled){
-  const s=cur(), t=totals(), sys=filled&&S.admin&&hasSys(), known=new Set(S.items.map(i=>norm(i.c)));
-  const byAddr=(a,b)=>String(a.l||"~").localeCompare(String(b.l||"~"),"mk",{numeric:true})||String(a.c).localeCompare(String(b.c),"mk",{numeric:true});
+  const s=cur(), t=totals(), sys=canSee(), known=new Set(S.items.map(i=>norm(i.c)));
   let head, body;
   if(filled){
     const rows=S.items.slice().sort(byAddr);
@@ -677,15 +711,15 @@ function printList(filled){
       return `<tr><td class="n">${n+1}</td><td>${esc(i.l)}</td><td class="nw b">${esc(i.c)}</td><td>${esc(i.d)}</td>${sys?`<td class="n">${q===null?"":fmt(q)}</td>`:""}<td class="n b">${x?fmt(x.qty):"не е броен"}</td>${sys?`<td class="n">${df===null?"":(df>0?"+":"")+fmt(df)}</td>`:""}<td style="width:24mm"></td></tr>`}).join("");
   }else{
     // артикл на повеќе адреси добива посебен ред за секоја адреса
-    const rows=S.items.flatMap(i=>{const a=addrs(i.l);return a.length?a.map(l=>({c:i.c,d:i.d,l})):[{c:i.c,d:i.d,l:""}]}).sort(byAddr);
-    head=["Р.бр.","Адреса","Шифра","Опис","Изброено","Забелешка"];
+    const rows=S.items.flatMap(i=>{const a=addrs(i.l);return a.length?a.map(l=>({c:i.c,d:i.d,s:i.s,l,m:a.length>1})):[{c:i.c,d:i.d,s:i.s,l:""}]}).sort(byAddr);
+    head=["Р.бр.","Адреса","Шифра","Опис",...(sys?["Треба"]:[]),"Изброено","Забелешка"];
     const cells='<td style="width:30mm"></td><td style="width:32mm"></td>';
-    body=rows.map((i,n)=>`<tr class="blank"><td class="n">${n+1}</td><td class="nw">${esc(i.l)}</td><td class="nw b">${esc(i.c)}</td><td>${esc(i.d)}</td>${cells}</tr>`).join("")
-      +Array.from({length:6},(_,n)=>`<tr class="blank"><td class="n">${rows.length+n+1}</td><td></td><td></td><td></td>${cells}</tr>`).join("");
+    body=rows.map((i,n)=>`<tr class="blank"><td class="n">${n+1}</td><td class="nw">${esc(i.l)}</td><td class="nw b">${esc(i.c)}</td><td>${esc(i.d)}</td>${sys?`<td class="n">${typeof i.s==="number"?fmt(i.s)+(i.m?"<br><small>вкупно</small>":""):""}</td>`:""}${cells}</tr>`).join("")
+      +Array.from({length:6},(_,n)=>`<tr class="blank"><td class="n">${rows.length+n+1}</td><td></td><td></td><td></td>${sys?"<td></td>":""}${cells}</tr>`).join("");
   }
   const line="____________________";
   $("#printArea").innerHTML=`<h1>Пописна листа, магацин ${S.wh}</h1>
-    <div class="ph">${filled?`<span>Попис: <b>${esc(s.name)}</b></span><span>Отпечатено: ${esc(new Date().toLocaleDateString("mk-MK"))}</span>`:`<span>Датум: ${line}</span><span>Почеток: ________</span><span>Крај: ________</span>`}</div>
+    <div class="ph">${filled?`<span>Попис: <b>${esc(s.name)}</b></span><span>Отпечатено: ${esc(dstr())}</span>`:`<span>Датум: ${line}</span><span>Почеток: ________</span><span>Крај: ________</span>`}</div>
     <table><thead><tr>${head.map(x=>`<th>${x}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>
     <div class="sign"><div>Изброил (име и потпис)</div><div>Проверил (име и потпис)</div><div>Одобрил (име и потпис)</div></div>`;
   const old=document.title; document.title=`Пописна листа М-${S.wh}`;
@@ -697,7 +731,7 @@ function printList(filled){
 function exportXlsx(){
   const s=cur(); if(!s) return;
   const t=totals(), known=new Set(S.items.map(i=>norm(i.c)));
-  const sys=S.admin&&hasSys();
+  const sys=canSee();
   const sum=[sys?["Шифра","Опис","Адреса","Во систем","Изброено","Разлика","Број на внеси"]:["Шифра","Опис","Адреса","Изброено","Број на внеси"]];
   for(const i of S.items){const x=t.get(norm(i.c)), s=typeof i.s==="number"?i.s:null;
     if(sys) sum.push([i.c,i.d,i.l,s===null?"":s,x?x.qty:"",(x&&s!==null)?x.qty-s:"",x?x.n:0]);
